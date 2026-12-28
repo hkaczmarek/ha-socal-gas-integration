@@ -15,10 +15,12 @@
         "data": {
           "username": "Email / Username",
           "password": "Password",
-          "browserless_url": "Browserless URL"
+          "browserless_url": "Browserless URL",
+          "totp_secret": "Authenticator key (2FA)"
         },
         "data_description": {
-          "browserless_url": "URL of your Browserless Chrome instance. For Docker, use http://browserless:3000. For the HA add-on, use http://addon-browserless-chrome:3000. Append ?token=YOUR_TOKEN if authentication is enabled."
+          "browserless_url": "URL of your Browserless Chrome instance. For Docker, use http://browserless:3000. For the HA add-on, use http://addon-browserless-chrome:3000. Append ?token=YOUR_TOKEN if authentication is enabled.",
+          "totp_secret": "The Authenticator Key SoCal Gas shows when you set up an authenticator app (Account security → 2-Factor Authentication). Needed since SoCal Gas requires 2FA. Spaces are ignored."
         }
       },
       "account_name": {
@@ -41,7 +43,7 @@
       },
       "upload": {
         "title": "Upload Usage Data",
-        "description": "Upload a Green Button ZIP file downloaded from socalgas.com.\n\nTo get this file: log in at socalgas.com \u2192 My Account \u2192 Analyze Usage \u2192 Download My Data (Green Button).",
+        "description": "Upload a Green Button ZIP file downloaded from socalgas.com.\n\nTo get this file: log in at socalgas.com → My Account → Analyze Usage → Download My Data (Green Button).",
         "data": {
           "uploaded_file": "Green Button ZIP File"
         }
@@ -59,7 +61,11 @@
         "data": {
           "username": "Email / Username",
           "password": "Password",
-          "browserless_url": "Browserless URL"
+          "browserless_url": "Browserless URL",
+          "totp_secret": "Authenticator key (2FA)"
+        },
+        "data_description": {
+          "totp_secret": "The Authenticator Key SoCal Gas shows when you set up an authenticator app (Account security → 2-Factor Authentication). Needed since SoCal Gas requires 2FA. Spaces are ignored."
         }
       }
     },
@@ -67,7 +73,8 @@
       "invalid_file": "Could not parse the uploaded file. Please upload a valid Green Button ZIP from socalgas.com.",
       "no_data": "The uploaded file contained no usage data.",
       "invalid_auth": "Invalid username or password.",
-      "cannot_connect": "Could not connect. Check that Browserless Chrome is running and reachable at the configured URL, or the site may be rate-limiting requests \u2014 wait a few minutes and try again."
+      "cannot_connect": "Could not connect. Check that Browserless Chrome is running and reachable at the configured URL, or the site may be rate-limiting requests — wait a few minutes and try again.",
+      "invalid_totp": "That authenticator key isn't valid. Copy the key exactly as SoCal Gas shows it (letters A–Z and digits 2–7)."
     },
     "abort": {
       "already_configured": "This account is already configured.",
@@ -102,9 +109,13 @@
       },
       "settings": {
         "title": "Settings",
-        "description": "Configure how often the integration refreshes data from socalgas.com.",
+        "description": "Configure how often the integration refreshes data from socalgas.com.\n\n{totp_status}",
         "data": {
-          "refresh_interval_hours": "Refresh interval"
+          "refresh_interval_hours": "Refresh interval",
+          "totp_secret": "Authenticator key (2FA)"
+        },
+        "data_description": {
+          "totp_secret": "The Authenticator Key SoCal Gas shows when you set up an authenticator app (Account security → 2-Factor Authentication). Needed since SoCal Gas requires 2FA. Spaces are ignored. Leave empty to keep the saved key."
         }
       }
     },
@@ -112,7 +123,8 @@
       "invalid_file": "Could not parse the uploaded file.",
       "no_data": "The uploaded file contained no usage data.",
       "date_too_old": "Start date cannot be more than 730 days (2 years) in the past.",
-      "end_before_start": "End date must be on or after start date."
+      "end_before_start": "End date must be on or after start date.",
+      "invalid_totp": "That authenticator key isn't valid. Copy the key exactly as SoCal Gas shows it (letters A–Z and digits 2–7)."
     },
     "abort": {
       "redownload_started": "Download started! Check the Notifications panel for progress."

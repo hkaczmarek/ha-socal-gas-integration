@@ -111,6 +111,22 @@ In the integration config, set the Browserless URL to `http://browserless:3000?t
 
 Run Browserless Chrome as a standalone Docker container and set the Browserless URL to `http://localhost:3000?token=my-secret-token` (or wherever Browserless is reachable).
 
+### 2-Factor Authentication (required by SoCal Gas)
+
+SoCal Gas now requires 2FA for all My Account users. The integration logs in
+unattended by generating the code itself from an **authenticator app** key:
+
+1. On socalgas.com, go to your account security settings and turn on 2FA with
+   an **authenticator app**.
+2. When the QR code is shown, copy the **Authenticator Key** (the text version)
+   and keep it in your password manager. Scan the QR code with your phone's
+   authenticator app too, so you can still log in yourself.
+3. In Home Assistant, enter the key in the integration's **Authenticator key
+   (2FA)** field — during setup, or later under **Configure → Change settings**.
+
+Text-message and email codes can't be used for unattended logins; the
+integration will tell you if SoCal Gas only offers those.
+
 ### Energy Dashboard Setup
 
 1. Go to **Settings** > **Dashboards** > **Energy**

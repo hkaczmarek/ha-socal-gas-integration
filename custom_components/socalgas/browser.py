@@ -136,13 +136,176 @@ export default async ({ page, context }) => {
     };
   }
 
-  // Step 3: Wait for redirect away from login
-  try {
-    await page.waitForFunction(
-      () => !window.location.href.includes('/ui/login'),
-      { timeout: 60000 }
-    );
-  } catch (e) {
+  // Helpers for the 2FA screens. Like the login form, they are built from
+  // web components, so search through every shadow root.
+  const findCodeInput = () => page.evaluateHandle(() => {
+    const walk = (root) => {
+      for (const el of root.querySelectorAll('*')) {
+        if (el.tagName === 'INPUT') {
+          const t = (el.type || '').toLowerCase();
+          if (t === 'email' || t === 'password' || t === 'checkbox' || t === 'hidden') continue;
+          const ph = el.getAttribute('placeholder') || '';
+          if (/^0{4,8}$/.test(ph) ||
+              el.getAttribute('autocomplete') === 'one-time-code' ||
+              el.getAttribute('inputmode') === 'numeric' ||
+              el.getAttribute('maxlength') === '6') {
+            return el;
+          }
+        }
+        if (el.shadowRoot) {
+          const found = walk(el.shadowRoot);
+          if (found) return found;
+        }
+      }
+      return null;
+    };
+    return walk(document);
+  });
+
+  const hasHandle = (h) => page.evaluate((el) => !!el, h);
+
+  const clickByText = (texts) => page.evaluate((texts) => {
+    const walk = (root) => {
+      for (const el of root.querySelectorAll('button, [role="button"], a')) {
+        const label = (el.textContent || '').trim().toLowerCase();
+        if (texts.some((t) => label === t || label.includes(t))) {
+          el.click();
+          return true;
+        }
+      }
+      for (const el of root.querySelectorAll('*')) {
+        if (el.shadowRoot && walk(el.shadowRoot)) return true;
+      }
+      return false;
+    };
+    return walk(document);
+  }, texts);
+
+  // Method cards are not always buttons: find the smallest element whose
+  // text mentions the method, then click a button inside it (or the card).
+  const clickMethodCard = (texts) => page.evaluate((texts) => {
+    let best = null;
+    const walk = (root) => {
+      for (const el of root.querySelectorAll('*')) {
+        const label = (el.textContent || '').toLowerCase();
+        if (texts.some((t) => label.includes(t))) {
+          if (!best || (best.textContent || '').length > label.length) best = el;
+        }
+        if (el.shadowRoot) walk(el.shadowRoot);
+      }
+    };
+    walk(document);
+    if (!best) return false;
+    let target = best;
+    for (let i = 0; i < 4 && target; i++) {
+      const btn = target.querySelector && target.querySelector('button, [role="button"], a');
+      if (btn) { btn.click(); return true; }
+      target = target.parentElement;
+    }
+    best.click();
+    return true;
+  }, texts);
+
+  const bodyText = () => page.evaluate(() => {
+    const parts = [];
+    const walk = (root) => {
+      for (const el of root.querySelectorAll('*')) {
+        if (el.shadowRoot) walk(el.shadowRoot);
+      }
+      if (root.body) parts.push(root.body.innerText || '');
+      else if (root.textContent) parts.push(root.textContent);
+    };
+    walk(document);
+    return parts.join(' ').toLowerCase();
+  });
+
+  const leftLogin = () => !page.url().includes('/ui/login');
+
+  // Step 3: Wait until we leave the login page, or a 2FA screen appears.
+  let codeInput = null;
+  let pickedMethod = false;
+  const deadline = Date.now() + 60000;
+  while (Date.now() < deadline) {
+    const h = await findCodeInput();
+    if (await hasHandle(h)) { codeInput = h; break; }
+    if (leftLogin()) {
+      // The 2FA screen may live on its own URL; give it a moment to render.
+      await new Promise(r => setTimeout(r, 3000));
+      const h2 = await findCodeInput();
+      if (await hasHandle(h2)) codeInput = h2;
+      break;
+    }
+    // Method-selection screen ("Verify it's you") — prefer the
+    // authenticator app if it is offered alongside SMS/email.
+    if (!pickedMethod) {
+      const text = await bodyText();
+      if (text.includes('verification method')) {
+        pickedMethod = await clickMethodCard(['authenticator', 'authentication app']);
+        if (!pickedMethod) {
+          return {
+            data: {
+              error: 'SoCal Gas 2FA: only text or email codes are offered. ' +
+                     'Set up an authenticator app in your SoCal Gas account security settings ' +
+                     'and add its key to this integration.',
+              error_type: 'auth',
+            },
+            type: 'application/json',
+          };
+        }
+      }
+    }
+    await new Promise(r => setTimeout(r, 1000));
+  }
+
+  if (codeInput) {
+    const codes = context.totp_codes;
+    if (!codes) {
+      return {
+        data: {
+          error: 'SoCal Gas requires a 2FA verification code. Add your authenticator key ' +
+                 'in the integration settings (Configure → Settings).',
+          error_type: 'auth',
+        },
+        type: 'application/json',
+      };
+    }
+    const step = String(Math.floor(Date.now() / 30000));
+    const code = codes[step];
+    if (!code) {
+      return {
+        data: {
+          error: 'SoCal Gas 2FA: no code available for the current time — check the clocks ' +
+                 'of Home Assistant and Browserless.',
+          error_type: 'connection',
+        },
+        type: 'application/json',
+      };
+    }
+    await codeInput.focus();
+    await page.keyboard.type(code, { delay: 60 });
+    await new Promise(r => setTimeout(r, 500));
+    if (!(await clickByText(['verify']))) {
+      await page.keyboard.press('Enter');
+    }
+    // Success = the code box is gone and we are off the login page.
+    let verified = false;
+    const verifyDeadline = Date.now() + 45000;
+    while (Date.now() < verifyDeadline) {
+      await new Promise(r => setTimeout(r, 1500));
+      const still = await hasHandle(await findCodeInput());
+      if (!still && leftLogin()) { verified = true; break; }
+    }
+    if (!verified) {
+      return {
+        data: {
+          error: 'SoCal Gas rejected the 2FA verification code. Check that the authenticator key ' +
+                 'is the one from your current SoCal Gas authenticator setup.',
+          error_type: 'auth',
+        },
+        type: 'application/json',
+      };
+    }
+  } else if (!leftLogin()) {
     return {
       data: {
         error: 'Login failed — page did not redirect. Check your username and password.',
@@ -225,7 +388,10 @@ def _build_function_url(base_url: str, timeout_ms: int = 120000) -> str:
 
 
 async def browser_authenticate(
-    browserless_url: str, username: str, password: str
+    browserless_url: str,
+    username: str,
+    password: str,
+    totp_secret: str | None = None,
 ) -> tuple[str, str]:
     """Authenticate via Browserless Chrome /function API.
 
@@ -233,6 +399,7 @@ async def browser_authenticate(
         browserless_url: Base URL of Browserless (e.g. http://browserless:3000).
         username: SoCal Gas username/email.
         password: SoCal Gas password.
+        totp_secret: Optional authenticator key (base32) for SoCal Gas 2FA.
 
     Returns:
         Tuple of (access_token, account_number).
@@ -245,13 +412,24 @@ async def browser_authenticate(
 
     function_url = _build_function_url(browserless_url)
 
+    context: dict = {"username": username, "password": password}
+    if totp_secret:
+        from .totp import InvalidTotpSecret, totp_code_table
+
+        try:
+            # A table of codes keyed by 30-s step; the script picks the one
+            # valid when it actually reaches the verification page.
+            context["totp_codes"] = totp_code_table(totp_secret)
+        except InvalidTotpSecret as err:
+            raise SoCalGasAuthError(f"Invalid authenticator key: {err}") from err
+
     try:
         async with aiohttp.ClientSession() as session:
             async with session.post(
                 function_url,
                 json={
                     "code": _LOGIN_JS,
-                    "context": {"username": username, "password": password},
+                    "context": context,
                 },
                 timeout=aiohttp.ClientTimeout(total=120),
             ) as resp:

@@ -196,3 +196,38 @@ class TestBrowserAuthenticate:
         payload = call_args[1]["json"]
         assert "code" in payload
         assert payload["context"] == {"username": "user@test.com", "password": "mypass"}
+
+    def test_sends_totp_code_table_when_key_configured(self):
+        """With an authenticator key, the payload carries a table of codes."""
+        mock_resp = _make_mock_response(200, {"access_token": "t", "account_number": "1"})
+        mock_session = _make_mock_session(mock_resp)
+
+        with patch("custom_components.socalgas.browser.aiohttp.ClientSession",
+                   return_value=mock_session):
+            asyncio.get_event_loop().run_until_complete(
+                browser_authenticate(
+                    "http://browserless:3000", "u", "p",
+                    totp_secret="JBSW Y3DP EHPK 3PXP",
+                )
+            )
+
+        context = mock_session.post.call_args[1]["json"]["context"]
+        codes = context["totp_codes"]
+        assert len(codes) >= 6
+        assert all(len(c) == 6 and c.isdigit() for c in codes.values())
+
+    def test_invalid_totp_key_raises_auth_error_without_calling_browserless(self):
+        mock_session = _make_mock_session(_make_mock_response(200, {}))
+        with patch("custom_components.socalgas.browser.aiohttp.ClientSession",
+                   return_value=mock_session):
+            with pytest.raises(SoCalGasAuthError):
+                asyncio.get_event_loop().run_until_complete(
+                    browser_authenticate("http://b:3000", "u", "p", totp_secret="not base32!")
+                )
+        mock_session.post.assert_not_called()
+
+    def test_login_script_handles_2fa(self):
+        """The Browserless script looks for the code screen and Verify button."""
+        from custom_components.socalgas.browser import _LOGIN_JS
+        assert "totp_codes" in _LOGIN_JS
+        assert "'verify'" in _LOGIN_JS

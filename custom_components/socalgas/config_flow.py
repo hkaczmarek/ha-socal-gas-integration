@@ -23,6 +23,7 @@ from homeassistant.helpers.selector import (
 )
 
 from .api import SoCalGasAPI, SoCalGasAuthError, SoCalGasConnectionError
+from .totp import InvalidTotpSecret, normalize_secret
 from .const import (
     CONF_ACCOUNT_NAME,
     CONF_ACCOUNT_NUMBER,
@@ -30,6 +31,7 @@ from .const import (
     CONF_LOOKBACK_DAYS,
     CONF_METER_NUMBER,
     CONF_PASSWORD,
+    CONF_TOTP_SECRET,
     CONF_REFRESH_INTERVAL_HOURS,
     CONF_UPLOADED_FILE,
     CONF_USERNAME,
@@ -55,8 +57,16 @@ STEP_CREDENTIALS_SCHEMA = vol.Schema(
         vol.Optional(
             CONF_BROWSERLESS_URL, default=DEFAULT_BROWSERLESS_URL
         ): str,
+        vol.Optional(CONF_TOTP_SECRET): str,
     }
 )
+
+
+def _clean_totp(value: str | None) -> str | None:
+    """Normalize an optional authenticator key; raise InvalidTotpSecret if bad."""
+    if not value or not value.strip():
+        return None
+    return normalize_secret(value)
 
 STEP_UPLOAD_SCHEMA = vol.Schema(
     {
@@ -84,6 +94,7 @@ class SoCalGasConfigFlow(ConfigFlow, domain=DOMAIN):
         self._username: str = ""
         self._password: str = ""
         self._browserless_url: str = DEFAULT_BROWSERLESS_URL
+        self._totp_secret: str | None = None
         self._account_number: str = ""
         self._meter_number: str = ""
         self._api: SoCalGasAPI | None = None
@@ -111,11 +122,20 @@ class SoCalGasConfigFlow(ConfigFlow, domain=DOMAIN):
             self._browserless_url = user_input.get(
                 CONF_BROWSERLESS_URL, DEFAULT_BROWSERLESS_URL
             )
+            try:
+                self._totp_secret = _clean_totp(user_input.get(CONF_TOTP_SECRET))
+            except InvalidTotpSecret:
+                return self.async_show_form(
+                    step_id="credentials",
+                    data_schema=STEP_CREDENTIALS_SCHEMA,
+                    errors={CONF_TOTP_SECRET: "invalid_totp"},
+                )
 
             api = SoCalGasAPI(
                 self._username,
                 self._password,
                 browserless_url=self._browserless_url,
+                totp_secret=self._totp_secret,
             )
             try:
                 account_info = await api.authenticate()
@@ -207,6 +227,11 @@ class SoCalGasConfigFlow(ConfigFlow, domain=DOMAIN):
                     CONF_USERNAME: self._username,
                     CONF_PASSWORD: self._password,
                     CONF_BROWSERLESS_URL: self._browserless_url,
+                    **(
+                        {CONF_TOTP_SECRET: self._totp_secret}
+                        if self._totp_secret
+                        else {}
+                    ),
                     CONF_ACCOUNT_NUMBER: self._account_number,
                     CONF_METER_NUMBER: self._meter_number,
                     CONF_LOOKBACK_DAYS: self._lookback_days,
@@ -303,10 +328,21 @@ class SoCalGasConfigFlow(ConfigFlow, domain=DOMAIN):
                 CONF_BROWSERLESS_URL,
                 reauth_entry.data.get(CONF_BROWSERLESS_URL, DEFAULT_BROWSERLESS_URL),
             )
+            try:
+                totp_secret = _clean_totp(
+                    user_input.get(CONF_TOTP_SECRET)
+                ) or reauth_entry.data.get(CONF_TOTP_SECRET)
+            except InvalidTotpSecret:
+                return self.async_show_form(
+                    step_id="reauth_confirm",
+                    data_schema=STEP_CREDENTIALS_SCHEMA,
+                    errors={CONF_TOTP_SECRET: "invalid_totp"},
+                )
             api = SoCalGasAPI(
                 user_input[CONF_USERNAME],
                 user_input[CONF_PASSWORD],
                 browserless_url=browserless_url,
+                totp_secret=totp_secret,
             )
             try:
                 account_info = await api.authenticate()
@@ -319,6 +355,11 @@ class SoCalGasConfigFlow(ConfigFlow, domain=DOMAIN):
                         CONF_USERNAME: user_input[CONF_USERNAME],
                         CONF_PASSWORD: user_input[CONF_PASSWORD],
                         CONF_BROWSERLESS_URL: browserless_url,
+                        **(
+                            {CONF_TOTP_SECRET: totp_secret}
+                            if totp_secret
+                            else {}
+                        ),
                         CONF_ACCOUNT_NUMBER: account_info.account_number,
                         CONF_METER_NUMBER: account_info.meter_number,
                     },
@@ -471,15 +512,31 @@ class SoCalGasOptionsFlow(OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Handle settings changes."""
+        errors: dict[str, str] = {}
         if user_input is not None:
-            return self.async_create_entry(
-                data={
-                    **self._entry.options,
-                    CONF_REFRESH_INTERVAL_HOURS: user_input[
-                        CONF_REFRESH_INTERVAL_HOURS
-                    ],
-                }
-            )
+            # The authenticator key is a credential, so it lives in entry
+            # data next to the password rather than in options. Empty input
+            # keeps the existing key.
+            new_key = user_input.get(CONF_TOTP_SECRET)
+            try:
+                cleaned = _clean_totp(new_key)
+            except InvalidTotpSecret:
+                cleaned = None
+                errors[CONF_TOTP_SECRET] = "invalid_totp"
+            if not errors:
+                if cleaned and cleaned != self._entry.data.get(CONF_TOTP_SECRET):
+                    self.hass.config_entries.async_update_entry(
+                        self._entry,
+                        data={**self._entry.data, CONF_TOTP_SECRET: cleaned},
+                    )
+                return self.async_create_entry(
+                    data={
+                        **self._entry.options,
+                        CONF_REFRESH_INTERVAL_HOURS: user_input[
+                            CONF_REFRESH_INTERVAL_HOURS
+                        ],
+                    }
+                )
 
         current_interval = self._entry.options.get(
             CONF_REFRESH_INTERVAL_HOURS, DEFAULT_REFRESH_INTERVAL_HOURS
@@ -500,8 +557,18 @@ class SoCalGasOptionsFlow(OptionsFlow):
                             unit_of_measurement="hours",
                         )
                     ),
+                    # Never pre-filled: leave empty to keep the stored key.
+                    vol.Optional(CONF_TOTP_SECRET): str,
                 }
             ),
+            errors=errors,
+            description_placeholders={
+                "totp_status": (
+                    "An authenticator key is saved."
+                    if self._entry.data.get(CONF_TOTP_SECRET)
+                    else "No authenticator key is saved."
+                ),
+            },
         )
 
     def _parse_upload(self, file_id: str):

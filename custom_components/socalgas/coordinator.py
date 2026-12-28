@@ -24,6 +24,7 @@ from .const import (
     CONF_BROWSERLESS_URL,
     CONF_LOOKBACK_DAYS,
     CONF_PASSWORD,
+    CONF_TOTP_SECRET,
     CONF_REFRESH_INTERVAL_HOURS,
     CONF_USERNAME,
     DEFAULT_REFRESH_INTERVAL_HOURS,
@@ -92,7 +93,12 @@ class SoCalGasCoordinator(DataUpdateCoordinator):
             api = pending_api
         else:
             _LOGGER.info("Creating new API session, will authenticate")
-            api = SoCalGasAPI(username, password, browserless_url=browserless_url)
+            api = SoCalGasAPI(
+                username,
+                password,
+                browserless_url=browserless_url,
+                totp_secret=self.entry.data.get(CONF_TOTP_SECRET),
+            )
         try:
             if not pending_api:
                 _LOGGER.info("Authenticating with SoCal Gas...")
@@ -111,6 +117,14 @@ class SoCalGasCoordinator(DataUpdateCoordinator):
                             "address the popup, then restart the integration.",
                             title="SoCal Gas: Action Required",
                             notification_id="socalgas_interstitial",
+                        )
+                    if "2fa" in err_msg or "authenticator" in err_msg:
+                        async_create(
+                            self.hass,
+                            f"{err} Without it, SoCal Gas data can't be "
+                            "downloaded.",
+                            title="SoCal Gas: 2-factor authentication",
+                            notification_id="socalgas_2fa",
                         )
                     if "invalid" in err_msg and "password" in err_msg:
                         raise ConfigEntryAuthFailed(str(err)) from err
@@ -221,7 +235,12 @@ class SoCalGasCoordinator(DataUpdateCoordinator):
         browserless_url = self.entry.data.get(CONF_BROWSERLESS_URL)
 
         async with self._download_lock:
-            api = SoCalGasAPI(username, password, browserless_url=browserless_url)
+            api = SoCalGasAPI(
+                username,
+                password,
+                browserless_url=browserless_url,
+                totp_secret=self.entry.data.get(CONF_TOTP_SECRET),
+            )
             try:
                 await api.authenticate()
                 await self._download_range(
