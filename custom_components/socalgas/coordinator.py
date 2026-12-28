@@ -105,6 +105,10 @@ class SoCalGasCoordinator(DataUpdateCoordinator):
                 try:
                     account_info = await api.authenticate()
                     _LOGGER.info("Authentication successful")
+                    # A login that got through means any earlier "action
+                    # needed" notices are resolved; clear them.
+                    async_dismiss(self.hass, "socalgas_2fa")
+                    async_dismiss(self.hass, "socalgas_interstitial")
                 except SoCalGasAuthError as err:
                     _LOGGER.error("Authentication failed: %s", err)
                     err_msg = str(err).lower()
@@ -243,6 +247,8 @@ class SoCalGasCoordinator(DataUpdateCoordinator):
             )
             try:
                 await api.authenticate()
+                async_dismiss(self.hass, "socalgas_2fa")
+                async_dismiss(self.hass, "socalgas_interstitial")
                 await self._download_range(
                     api, start_date, end_date, label="Re-download",
                 )
